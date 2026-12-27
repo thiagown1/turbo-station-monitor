@@ -173,8 +173,12 @@ async function classifyMessage({ absPath, mediaType, mimetype, body, context, mo
   };
 }
 
+// 402 is OpenRouter's "no credit left". Like 401/403 it is our account, not the
+// message: the job must wait in `waiting_model` and retry after a top-up. Treating
+// it as a business error burned the 5 attempts and parked every comprovante in
+// `failed` with nothing emitted (Dec 2026: 19 partner receipts lost).
 function isProviderUnavailableStatus(status) {
-  return [401, 403, 408, 429].includes(status) || status >= 500;
+  return [401, 402, 403, 408, 429].includes(status) || status >= 500;
 }
 
 module.exports = { classifyMessage, estimateCost, extractFinancialFields, extractEnergyBill, isProviderUnavailableStatus };

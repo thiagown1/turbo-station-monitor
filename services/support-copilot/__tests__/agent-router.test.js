@@ -34,7 +34,9 @@ test('falls back to configured token rates when provider cost is absent', () => 
 });
 
 test('treats provider capacity and service outages as environmental failures', () => {
-  for (const status of [401, 403, 408, 429, 500, 502, 503, 504]) {
+  // 402 = the provider account has no credit left. It heals on a top-up, so it must
+  // park the job in `waiting_model` instead of burning the 5 attempts and failing it.
+  for (const status of [401, 402, 403, 408, 429, 500, 502, 503, 504]) {
     assert.equal(isProviderUnavailableStatus(status), true, `HTTP ${status}`);
   }
   for (const status of [400, 404, 422]) {
