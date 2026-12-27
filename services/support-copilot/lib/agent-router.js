@@ -2,6 +2,7 @@ const path = require('path');
 const { db, nowIso, randomId } = require('./db');
 const { MEDIA_DIR } = require('./receipt-extractor');
 const { classifyMessage } = require('./agent-media-classifier');
+const { verifyReceiptRead } = require('./receipt-verifier');
 const { parseExpenseDecision, parseExpenseBrlAmount } = require('./expense-decision');
 const {
   queueFinancialApprovalProposal,
@@ -217,14 +218,21 @@ async function routeInboundMessage(input) {
     return { skipped: 'daily_limit' };
   }
 
-  const result = await classifyMessage({
-    absPath: input.media?.url ? path.join(MEDIA_DIR, path.basename(input.media.url)) : undefined,
+  const absPath = input.media?.url ? path.join(MEDIA_DIR, path.basename(input.media.url)) : undefined;
+  let result = await classifyMessage({
+    absPath,
     mediaType: input.media?.media_type,
     mimetype: input.media?.mimetype,
     body: input.body,
     context: recentContext(input.conversationId),
     model: config.model,
   });
+  // Only for receipts that can settle money: an allow-listed payer, in a partner
+  // group or in the accounting group.
+  if (result.status === 'ok' && result.kind === 'partner_payment_receipt'
+    && (config.allowedPartnerReceiptSenderIds || []).includes(input.senderId)) {
+    result = await verifyReceiptRead(result, absPath);
+  }
   if (result.status === 'ok' && result.kind === 'station_support' && config.agents?.stationSupport) {
     try {
       const { createGroupSuggestion } = require('./auto-suggest');
