@@ -246,6 +246,27 @@ module.exports = {
       log_date_format: 'YYYY-MM-DD HH:mm:ss',
       merge_logs: true,
       env: { ...dotenv }
+    },
+    {
+      // Nightly mobile.db rollup: aggregate events older than 90 days into
+      // mobile_daily_stats / mobile_daily_totals, then delete the raw rows.
+      // Runs at 06:00 UTC (03:00 BRT). Keeps mobile.db bounded without losing statistics.
+      // The 180-day TTL sweep in mobile-telemetry never triggers because this runs first.
+      name: 'rollup-mobile-stats',
+      script: './scripts/rollup-mobile-stats.js',
+      args: '--days=90 --apply',
+      cwd: CWD,
+      instances: 1,
+      exec_mode: 'fork',
+      autorestart: false,
+      cron_restart: '0 6 * * *',
+      watch: false,
+      max_memory_restart: '300M',
+      error_file: './logs/rollup-mobile-stats-error.log',
+      out_file: './logs/rollup-mobile-stats-out.log',
+      log_date_format: 'YYYY-MM-DD HH:mm:ss',
+      merge_logs: true,
+      env: { ...dotenv }
     }
   ]
 };
