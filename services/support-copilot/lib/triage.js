@@ -9,6 +9,7 @@
  *   triage_mode        'off' (default) | 'shadow' (save only) | 'send'
  *   triage_team_hours  JSON { days?: [0-6], start: "HH:MM", end: "HH:MM", tz? }
  * Triage runs only OUTSIDE the team hours. Missing or invalid hours => never.
+ * start must be before end: overnight team windows are not supported.
  * 'send' still passes through the auto-respond gate.
  */
 'use strict';
@@ -41,8 +42,11 @@ function parseTeamHours(value) {
   if (typeof value === 'string') {
     try { config = JSON.parse(value); } catch { return null; }
   }
-  const time = /^([01]?\d|2[0-4]):[0-5]\d$/;
+  const time = /^(([01]?\d|2[0-3]):[0-5]\d|24:00)$/;
   if (!config || !time.test(config.start) || !time.test(config.end)) return null;
+  // withinBusinessHours reads start >= end as "never inside", i.e. triage all day.
+  const minutes = (hhmm) => hhmm.split(':').reduce((h, m) => h * 60 + Number(m), 0);
+  if (minutes(config.start) >= minutes(config.end)) return null;
   if (config.days !== undefined && !(Array.isArray(config.days) && config.days.every((d) => Number.isInteger(d) && d >= 0 && d <= 6))) return null;
   if (config.tz !== undefined) {
     try { new Intl.DateTimeFormat('en-US', { timeZone: config.tz }); } catch { return null; }
@@ -93,7 +97,7 @@ function question(topic, { hasCpf, hasImage, hasStation }) {
 }
 
 /**
- * @returns {{text: string, model: string, topic: string} | null} null = leave it to a person.
+ * @returns {{text: string, model: string, topic: string, sessionText: string} | null} null = leave it to a person.
  */
 function buildTriageReply({ messages = [], nowMs, alreadyTriagedAt = null }) {
   const session = currentSession(messages);
@@ -121,7 +125,8 @@ function buildTriageReply({ messages = [], nowMs, alreadyTriagedAt = null }) {
   });
   if (!ask) return null;
 
-  return { topic, model: `triage:${topic}`, text: greeted ? ask : `${salutation(nowMs)}! ${ask}` };
+  // The send gate must judge the whole session, not only the last message.
+  return { topic, sessionText: said, model: `triage:${topic}`, text: greeted ? ask : `${salutation(nowMs)}! ${ask}` };
 }
 
 module.exports = {

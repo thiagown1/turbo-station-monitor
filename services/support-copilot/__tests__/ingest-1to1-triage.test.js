@@ -22,6 +22,13 @@ async function runChild() {
 
   const { db } = require('../lib/db');
   const cfg = JSON.parse(process.env.SETTINGS_JSON);
+  if (cfg.earlier) {
+    const at = new Date(Date.now() - 60000).toISOString();
+    db.prepare(`INSERT INTO conversations (id, brand_id, channel, customer_phone, customer_name, status, created_at, updated_at)
+                VALUES ('conv_prior', 'brandx', 'whatsapp', '5561999990000', 'Maria', 'open', ?, ?)`).run(at, at);
+    db.prepare(`INSERT INTO messages (id, conversation_id, brand_id, direction, source, body, created_at)
+                VALUES ('msg_prior', 'conv_prior', 'brandx', 'inbound', 'evolution', ?, ?)`).run(cfg.earlier, at);
+  }
   db.prepare(`INSERT INTO copilot_settings (brand_id, auto_suggest, auto_respond, auto_respond_percent, triage_mode, triage_team_hours, updated_at)
               VALUES ('brandx', ?, ?, 100, ?, ?, ?)`)
     .run(cfg.auto_suggest, cfg.auto_respond, cfg.triage_mode, cfg.triage_team_hours, new Date().toISOString());
@@ -47,8 +54,8 @@ async function runChild() {
 if (process.argv[2] === 'child') {
   runChild().catch((err) => { console.error(err.stack); process.exit(1); });
 } else {
-  // Team hours that cannot contain "now" (empty window) or always contain it.
-  const OUTSIDE = JSON.stringify({ start: '00:00', end: '00:00' });
+  // Team hours that cannot contain "now" (another weekday) or always contain it.
+  const OUTSIDE = JSON.stringify({ days: [(new Date().getDay() + 3) % 7], start: '00:00', end: '24:00' });
   const INSIDE = JSON.stringify({ start: '00:00', end: '24:00' });
   const run = (settings) => {
     const dbPath = path.join(os.tmpdir(), `sc-triage-${process.pid}-${Math.random().toString(36).slice(2)}.sqlite`);
@@ -76,6 +83,12 @@ if (process.argv[2] === 'child') {
     assert.equal(r.sent.length, 1);
     assert.match(r.sent[0], /Em qual estação você está\?/);
     assert.equal(r.generate, 0);
+  });
+
+  test('money said earlier in the session holds the send', () => {
+    const r = run({ triage_mode: 'send', earlier: 'há uma cobrança duplicada no cartão' });
+    assert.deepEqual(r.suggestions, [{ model_name: 'triage:payment', status: 'pending' }]);
+    assert.deepEqual(r.sent, []);
   });
 
   test('send without the auto-respond master flag sends nothing', () => {

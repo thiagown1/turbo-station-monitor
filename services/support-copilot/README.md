@@ -296,7 +296,7 @@ Set it with `PUT /api/support/settings/:brandId`:
 | Field | Values |
 | --- | --- |
 | `triage_mode` | `off` (default), `shadow` (save a suggestion, send nothing), `send` |
-| `triage_team_hours` | `{ "days": [1,2,3,4,5], "start": "HH:MM", "end": "HH:MM", "tz": "..." }`; required, triage runs outside it |
+| `triage_team_hours` | `{ "days": [1,2,3,4,5], "start": "HH:MM", "end": "HH:MM", "tz": "..." }`; required, triage runs outside it; `start` must be before `end` |
 
 `send` still needs the auto-respond gate (`auto_respond` plus allowlist or
 percent). Money cases are never sent by that gate. While `triage_mode` is not

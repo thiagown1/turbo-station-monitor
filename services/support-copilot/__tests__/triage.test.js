@@ -20,7 +20,7 @@ test('runs only outside the team hours, and never without valid hours', () => {
   assert.equal(triageApplies({ ...on, triage_mode: 'off' }, NIGHT), false);
   assert.equal(triageApplies({ ...on, triage_mode: 'typo' }, NIGHT), false);
   assert.equal(triageApplies({ ...on, triage_team_hours: null }, NIGHT), false);
-  for (const bad of ['{}', 'x', '{"start":"abc","end":"18:00"}', '{"start":"08:00","end":"18:00","tz":"Nope/Zone"}', '{"start":"08:00","end":"18:00","days":["mon"]}']) {
+  for (const bad of ['{}', 'x', '{"start":"abc","end":"18:00"}', '{"start":"08:00","end":"18:00","tz":"Nope/Zone"}', '{"start":"08:00","end":"18:00","days":["mon"]}', '{"start":"22:00","end":"06:00"}', '{"start":"08:00","end":"08:00"}', '{"start":"08:00","end":"24:30"}']) {
     assert.equal(parseTeamHours(bad), null, bad);
   }
 });

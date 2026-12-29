@@ -1245,7 +1245,7 @@ router.post('/', async (req, res) => {
               ? { allow: false, reason: `triage_${mode}_hold` }
               : evaluateAutoRespond({
                 conv: liveConv,
-                lastInboundText: body,
+                lastInboundText: result.sessionText || body,
                 suggestion: { text: result.text, model: result.model, tags: result.tags },
                 settings,
                 nowMs: Date.now(),
