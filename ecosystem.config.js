@@ -86,7 +86,7 @@ module.exports = {
       instances: 1,
       autorestart: true,
       watch: false,
-      max_memory_restart: '100M',
+      max_memory_restart: '256M',
       max_restarts: 10,
       min_uptime: '30s',
       error_file: './logs/github-webhook-error.log',
