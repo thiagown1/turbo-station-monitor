@@ -8,6 +8,7 @@ const { Router } = require('express');
 const { db, nowIso } = require('../lib/db');
 
 const router = Router();
+const { TRIAGE_MODES, parseTeamHours, triageMode } = require('../lib/triage');
 const LOG_TAG = '[support-copilot]';
 
 // Default tone rules (used when no custom settings exist)
@@ -42,6 +43,8 @@ router.get('/:brandId', (req, res) => {
       auto_respond_allowlist: [],
       auto_respond_percent: 0,
       auto_respond_business_hours: null,
+      triage_mode: 'off',
+      triage_team_hours: null,
       suggestion_backend: 'agent',
       is_default: true,
     });
@@ -63,6 +66,8 @@ router.get('/:brandId', (req, res) => {
     auto_respond_allowlist: row.auto_respond_allowlist ? JSON.parse(row.auto_respond_allowlist) : [],
     auto_respond_percent: row.auto_respond_percent || 0,
     auto_respond_business_hours: row.auto_respond_business_hours ? JSON.parse(row.auto_respond_business_hours) : null,
+    triage_mode: triageMode(row),
+    triage_team_hours: parseTeamHours(row.triage_team_hours),
     suggestion_backend: row.suggestion_backend || 'agent',
     is_default: false,
     updated_at: row.updated_at,
@@ -74,7 +79,15 @@ router.get('/:brandId', (req, res) => {
 router.put('/:brandId', (req, res) => {
   const { brandId } = req.params;
   const { tone_rules, business_info, quick_replies, auto_suggest, auto_respond, auto_suggest_groups,
-    auto_respond_allowlist, auto_respond_percent, auto_respond_business_hours, suggestion_backend } = req.body;
+    auto_respond_allowlist, auto_respond_percent, auto_respond_business_hours, suggestion_backend, triage_mode, triage_team_hours } = req.body;
+
+  // Reject instead of coercing: a typo must not silently change what gets sent.
+  if (triage_mode !== undefined && !TRIAGE_MODES.includes(triage_mode)) {
+    return res.status(400).json({ error: `triage_mode must be ${TRIAGE_MODES.join('|')}` });
+  }
+  if (triage_team_hours && !parseTeamHours(triage_team_hours)) {
+    return res.status(400).json({ error: 'triage_team_hours must be { days?: [0-6], start: "HH:MM", end: "HH:MM", tz? }' });
+  }
 
   const now = nowIso();
   const quickRepliesJson = JSON.stringify(quick_replies || []);
@@ -109,6 +122,14 @@ router.put('/:brandId', (req, res) => {
       suggestion_backend === undefined ? null : (['agent','claude-cli','openrouter'].includes(suggestion_backend) ? suggestion_backend : 'agent'),
       brandId,
     );
+  }
+
+  if (triage_mode !== undefined) {
+    db.prepare('UPDATE copilot_settings SET triage_mode = ? WHERE brand_id = ?').run(triage_mode, brandId);
+  }
+  if (triage_team_hours !== undefined) {
+    db.prepare('UPDATE copilot_settings SET triage_team_hours = ? WHERE brand_id = ?')
+      .run(triage_team_hours ? JSON.stringify(parseTeamHours(triage_team_hours)) : null, brandId);
   }
 
   // Invalidate all session contexts for this brand so the next suggestion

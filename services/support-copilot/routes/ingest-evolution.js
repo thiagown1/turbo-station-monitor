@@ -33,6 +33,7 @@ const { LOG_TAG, MEDIA_DIR, EVOLUTION_INSTANCE_BRAND_MAP, EVOLUTION_API_URL } = 
 const { scheduleGroupSuggestion } = require('../lib/auto-suggest');
 const { isOfxDocument } = require('../lib/contador');
 const { evaluateAutoRespond, HUMAN_OWNED_STATUSES, AUTO_RESPOND_SETTING_COLUMNS } = require('../lib/auto-respond-gate');
+const { TRIAGE_SETTING_COLUMNS, triageMode, triageApplies, buildTriageReply } = require('../lib/triage');
 const { isConversationHumanOwned } = require('../lib/human-handoff');
 const {
   enqueueContadorMessage,
@@ -1157,10 +1158,10 @@ router.post('/', async (req, res) => {
     try {
       // The gate decides on percent, allowlist and business hours too: select them all.
       const settings = db.prepare(
-        `SELECT auto_suggest, ${AUTO_RESPOND_SETTING_COLUMNS.join(', ')} FROM copilot_settings WHERE brand_id = ?`
+        `SELECT auto_suggest, ${[...AUTO_RESPOND_SETTING_COLUMNS, ...TRIAGE_SETTING_COLUMNS].join(', ')} FROM copilot_settings WHERE brand_id = ?`
       ).get(brandId);
 
-      if (settings?.auto_suggest) {
+      if (settings?.auto_suggest || triageApplies(settings, Date.now())) {
         // Debounce: wait for user to stop sending messages before generating suggestion.
         // If another message arrives within DEBOUNCE_MS, the previous timer is cancelled.
         const DEBOUNCE_MS = media ? 12000 : 5000; // Longer for media (transcription delay)
@@ -1175,7 +1176,6 @@ router.post('/', async (req, res) => {
         global._copilotDebounceTimers[conversationId] = setTimeout(async () => {
           delete global._copilotDebounceTimers[conversationId];
           try {
-            const { generateSuggestion } = require('../lib/copilot');
             const conv = stmts.getConversation.get(conversationId);
             if (!conv || conv.status === 'closed' || conv.is_staff) return;
             // A person owns this conversation (takeover or handoff): the AI stays silent.
@@ -1185,15 +1185,29 @@ router.post('/', async (req, res) => {
               'SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC'
             ).all(conversationId);
 
-            // Skip if last message is outbound (operator already replied)
+            // Outside team hours, limited triage replaces the model entirely.
+            const triageNow = conv.channel === 'whatsapp' && triageApplies(settings, Date.now());
+            if (!triageNow && !settings.auto_suggest) return;
+
+            // Skip if last message is outbound (operator already replied).
+            // Triage does its own check, which ignores the automatic greeting.
             const lastMsg = allMsgs[allMsgs.length - 1];
-            if (lastMsg?.direction === 'outbound') return;
+            if (!triageNow && lastMsg?.direction === 'outbound') return;
 
             emitEvent({ type: 'copilot_started', conversationId, brandId });
 
-            let acctData = null;
-            try { const convText = allMsgs.map(mm => mm.body || '').join(' | '); acctData = await resolveCustomerData(conv.customer_phone, brandId, convText); } catch (e) {}
-            const result = await generateSuggestion(conv, allMsgs, acctData ? { userData: acctData } : undefined);
+            let result;
+            if (triageNow) {
+              const prior = db.prepare(
+                "SELECT MAX(created_at) AS at FROM suggestions WHERE conversation_id = ? AND model_name LIKE 'triage:%'"
+              ).get(conversationId);
+              result = buildTriageReply({ messages: allMsgs, nowMs: Date.now(), alreadyTriagedAt: prior?.at });
+            } else {
+              const { generateSuggestion } = require('../lib/copilot');
+              let acctData = null;
+              try { const convText = allMsgs.map(mm => mm.body || '').join(' | '); acctData = await resolveCustomerData(conv.customer_phone, brandId, convText); } catch (e) {}
+              result = await generateSuggestion(conv, allMsgs, acctData ? { userData: acctData } : undefined);
+            }
             // generateSuggestion returns { text, model, waiting?, noReply?, tags? }
             if (!result?.text || result.waiting || result.noReply) return;
 
@@ -1224,13 +1238,18 @@ router.post('/', async (req, res) => {
 
             // Auto-respond gate (phase 4) — fail-closed: flag + allowlist/percent +
             // escalation triggers + business hours all decided in one pure function.
-            const gate = evaluateAutoRespond({
-              conv: liveConv,
-              lastInboundText: body,
-              suggestion: { text: result.text, model: result.model, tags: result.tags },
-              settings,
-              nowMs: Date.now(),
-            });
+            // With triage mode on, a triage template in 'send' mode is the only
+            // thing that may leave without a person.
+            const mode = triageMode(settings);
+            const gate = mode !== 'off' && !(triageNow && mode === 'send')
+              ? { allow: false, reason: `triage_${mode}_hold` }
+              : evaluateAutoRespond({
+                conv: liveConv,
+                lastInboundText: body,
+                suggestion: { text: result.text, model: result.model, tags: result.tags },
+                settings,
+                nowMs: Date.now(),
+              });
             if (!gate.allow) {
               if (settings.auto_respond) {
                 console.log(`${LOG_TAG} [auto-respond] held for ${conversationId}: ${gate.reason}`);
