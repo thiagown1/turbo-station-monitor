@@ -90,6 +90,13 @@ check('alert-engine has headroom over its measured ~90MB working set', () => {
     );
 });
 
+check('github-webhook has room to outlive a deploy it spawns', () => {
+    // 2026-12-29: ~98MB against 100M. pm2 restarted the webhook while its
+    // deploy worker waited for CI, and tree-kill took the worker with it.
+    const hook = config.apps.find(a => a.name === 'github-webhook');
+    assert.ok(ceilingToMb(hook.max_memory_restart) >= 200, 'github-webhook: ' + hook.max_memory_restart);
+});
+
 check('ceiling parser handles the units pm2 accepts', () => {
     assert.strictEqual(ceilingToMb('100M'), 100);
     assert.strictEqual(ceilingToMb('256M'), 256);
