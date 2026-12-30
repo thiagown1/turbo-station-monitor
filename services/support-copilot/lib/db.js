@@ -214,6 +214,8 @@ safeAddColumn('copilot_settings', 'suggestion_backend', 'TEXT DEFAULT NULL'); //
 safeAddColumn('copilot_settings', 'auto_respond_allowlist', 'TEXT DEFAULT NULL');
 safeAddColumn('copilot_settings', 'auto_respond_percent', 'INTEGER DEFAULT 0');
 safeAddColumn('copilot_settings', 'auto_respond_business_hours', 'TEXT DEFAULT NULL');
+safeAddColumn('copilot_settings', 'triage_mode', 'TEXT DEFAULT NULL'); // off|shadow|send (null=off), see lib/triage.js
+safeAddColumn('copilot_settings', 'triage_team_hours', 'TEXT DEFAULT NULL');
 
 // Shadow mode (bot calibration): pairs a silently-generated suggestion with
 // what the operator actually sent, so we can measure how close the bot is to

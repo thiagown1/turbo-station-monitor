@@ -284,6 +284,28 @@ and stores no suggestion row. Message ingestion, storage, operator sends, the
 gateway group handoff and the Contador flows do not go through this gate.
 The copilot is expected to be rebuilt on Hermes later.
 
+## Limited triage mode (off by default)
+
+For 1:1 customer chats. Outside the team hours, a fixed template greets and asks
+for what is missing (station, CPF, screenshot). No model is called. It sends at
+most one message per conversation session and leaves human requests, anger,
+legal questions and sales leads to the team. Code: `lib/triage.js`.
+
+Set it with `PUT /api/support/settings/:brandId`:
+
+| Field | Values |
+| --- | --- |
+| `triage_mode` | `off` (default), `shadow` (save a suggestion, send nothing), `send` |
+| `triage_team_hours` | `{ "days": [1,2,3,4,5], "start": "HH:MM", "end": "HH:MM", "tz": "..." }`; required, triage runs outside it; `start` must be before `end` |
+
+`send` still needs the auto-respond gate (`auto_respond` plus allowlist or
+percent). Money cases are never sent by that gate. While `triage_mode` is not
+`off`, the model's free-form reply is never auto-sent. Rollback: set `off`.
+The PUT replaces the other settings it is not given, so send the full settings.
+
+First evaluation: `shadow`, then compare the `triage:*` suggestions with what
+the team sent the next morning.
+
 ## Database
 
 SQLite with WAL mode. Core tables: `brands`, `conversations`, `messages`,
