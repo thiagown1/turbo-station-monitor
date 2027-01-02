@@ -7,6 +7,11 @@
  * (phone + name) so the dashboard can resolve a partner from a participant's
  * phone (via the Next.js /api/support/groups/resolve-partner).
  *
+ * Each link also says what the group receives: `receivesReports` (closing
+ * reports, receipts, fiscal notices) and `receivesAlerts` (charger alerts).
+ * For one partner and brand, at most one group holds each of them, and nothing
+ * moves between groups unless a save asks for it.
+ *
  * All routes are mounted behind requireSecret (dashboard → support service).
  * @module routes/groups
  */
@@ -28,6 +33,12 @@ const RECEIPTS_MAX_CANDIDATES = 60;
 const RECEIPTS_MAX_EXTRACTIONS = 12;
 const RECEIPTS_TIME_BUDGET_MS = 20_000;
 const RECEIPTS_MAX_ERROR_ATTEMPTS = 3;
+
+// Lookup purpose → column. A Map so that request input never reaches the SQL.
+const PURPOSE_COLUMNS = new Map([
+  ['reports', 'receives_reports'],
+  ['alerts', 'receives_alerts'],
+]);
 
 /** Resolve a conversation id → its group conversation row (or null). */
 function groupConv(convId, req) {
@@ -56,6 +67,8 @@ function formatLink(r) {
     partnerName: r.partner_name,
     allowedTools: tools,
     enabled: !!r.enabled,
+    receivesReports: !!r.receives_reports,
+    receivesAlerts: !!r.receives_alerts,
     linkedBy: r.linked_by,
     linkedAt: r.linked_at,
     updatedAt: r.updated_at,
@@ -69,15 +82,21 @@ function listLinks(groupJid) {
     .map(formatLink);
 }
 
-// GET the group a partner is linked to (used by the Next.js whatsapp-notifier
-// to deliver the weekly partner report). Registered BEFORE /:convId routes so
-// "by-partner" is not swallowed by the convId param.
+// GET the group that receives one purpose for a partner (used by the Next.js
+// whatsapp-notifier). Without `purpose` it answers the reports group: a caller
+// that does not know about purposes must never send a report, which carries
+// revenue, to an alerts group. No holder is a 404, never another group.
+// Registered BEFORE /:convId routes so "by-partner" is not swallowed by the
+// convId param.
 router.get('/by-partner', (req, res) => {
-  const { partnerId, brandId } = req.query || {};
+  const { partnerId, brandId, purpose = 'reports' } = req.query || {};
   if (!partnerId) return res.status(400).json({ error: 'partnerId is required' });
+  const column = PURPOSE_COLUMNS.get(purpose);
+  if (!column) return res.status(400).json({ error: 'purpose must be reports or alerts' });
+  const select = `SELECT conversation_id, enabled FROM group_partner_links WHERE partner_id = ? AND ${column} = 1`;
   const row = brandId
-    ? db.prepare('SELECT conversation_id, enabled FROM group_partner_links WHERE partner_id = ? AND brand_id = ? ORDER BY updated_at DESC LIMIT 1').get(partnerId, brandId)
-    : db.prepare('SELECT conversation_id, enabled FROM group_partner_links WHERE partner_id = ? ORDER BY updated_at DESC LIMIT 1').get(partnerId);
+    ? db.prepare(`${select} AND brand_id = ? ORDER BY updated_at DESC LIMIT 1`).get(partnerId, brandId)
+    : db.prepare(`${select} ORDER BY updated_at DESC LIMIT 1`).get(partnerId);
   if (!row) return res.status(404).json({ error: 'no linked group for partner' });
   res.json({ conversationId: row.conversation_id, enabled: !!row.enabled });
 });
@@ -227,35 +246,86 @@ router.get('/:convId/link', (req, res) => {
   res.json({ conversationId: conv.id, groupJid: conv.customer_phone, links, link: links[0] || null });
 });
 
+/**
+ * Decide what a saved link receives, and take each purpose it was explicitly
+ * given away from the partner's other groups. An omitted purpose keeps what the
+ * link already has. A link that receives nothing (a new one included) takes only
+ * the purposes that no other group holds. A link that changes brand counts as
+ * new there: its old purposes belonged to the other brand.
+ */
+function assignPurposes({ groupJid, partnerId, brandId, requested }) {
+  const current = db
+    .prepare('SELECT receives_reports, receives_alerts FROM group_partner_links WHERE group_jid = ? AND partner_id = ? AND brand_id = ?')
+    .get(groupJid, partnerId, brandId);
+  const idle = !current || (!current.receives_reports && !current.receives_alerts);
+  const otherGroups = 'partner_id = ? AND brand_id = ? AND group_jid != ?';
+  const result = {};
+
+  for (const [purpose, column] of PURPOSE_COLUMNS) {
+    const wanted = requested[purpose];
+    if (wanted !== undefined) {
+      result[column] = wanted ? 1 : 0;
+      if (wanted) {
+        db.prepare(`UPDATE group_partner_links SET ${column} = 0 WHERE ${otherGroups}`)
+          .run(partnerId, brandId, groupJid);
+      }
+    } else if (idle) {
+      const held = db
+        .prepare(`SELECT 1 FROM group_partner_links WHERE ${otherGroups} AND ${column} = 1`)
+        .get(partnerId, brandId, groupJid);
+      result[column] = held ? 0 : 1;
+    } else {
+      result[column] = current[column];
+    }
+  }
+  return result;
+}
+
 // PUT (upsert) ONE partner link for a group — adds/updates that partner
 // without touching the group's other linked partners.
 router.put('/:convId/link', (req, res) => {
   const conv = groupConv(req.params.convId, req);
   if (!conv) return res.status(404).json({ error: 'group conversation not found' });
-  const { partnerId, partnerUserId, partnerName, allowedTools, brandId, linkedBy } = req.body || {};
+  const { partnerId, partnerUserId, partnerName, allowedTools, brandId, linkedBy,
+    receivesReports, receivesAlerts } = req.body || {};
   if (!partnerId) {
     return res.status(400).json({ error: 'partnerId is required' });
   }
+  if ([receivesReports, receivesAlerts].some((v) => v !== undefined && typeof v !== 'boolean')) {
+    return res.status(400).json({ error: 'receivesReports and receivesAlerts must be booleans' });
+  }
   const now = nowIso();
   const tools = JSON.stringify(Array.isArray(allowedTools) ? allowedTools : []);
-  db.prepare(`
-    INSERT INTO group_partner_links
-      (group_jid, conversation_id, brand_id, partner_id, partner_user_id, partner_name, allowed_tools, enabled, linked_by, linked_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-    ON CONFLICT(group_jid, partner_id) DO UPDATE SET
-      conversation_id = excluded.conversation_id,
-      brand_id        = excluded.brand_id,
-      partner_user_id = excluded.partner_user_id,
-      partner_name    = excluded.partner_name,
-      allowed_tools   = excluded.allowed_tools,
-      enabled         = 1,
-      linked_by       = excluded.linked_by,
-      updated_at      = excluded.updated_at
-  `).run(
-    conv.customer_phone, conv.id, brandId || conv.brand_id,
-    partnerId, partnerUserId || '', partnerName || partnerId, tools,
-    linkedBy || null, now, now,
-  );
+  const linkBrandId = brandId || conv.brand_id;
+  db.transaction(() => {
+    const purposes = assignPurposes({
+      groupJid: conv.customer_phone,
+      partnerId,
+      brandId: linkBrandId,
+      requested: { reports: receivesReports, alerts: receivesAlerts },
+    });
+    db.prepare(`
+      INSERT INTO group_partner_links
+        (group_jid, conversation_id, brand_id, partner_id, partner_user_id, partner_name, allowed_tools, enabled, linked_by, linked_at, updated_at, receives_reports, receives_alerts)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+      ON CONFLICT(group_jid, partner_id) DO UPDATE SET
+        conversation_id  = excluded.conversation_id,
+        brand_id         = excluded.brand_id,
+        partner_user_id  = excluded.partner_user_id,
+        partner_name     = excluded.partner_name,
+        allowed_tools    = excluded.allowed_tools,
+        enabled          = 1,
+        linked_by        = excluded.linked_by,
+        updated_at       = excluded.updated_at,
+        receives_reports = excluded.receives_reports,
+        receives_alerts  = excluded.receives_alerts
+    `).run(
+      conv.customer_phone, conv.id, linkBrandId,
+      partnerId, partnerUserId || '', partnerName || partnerId, tools,
+      linkedBy || null, now, now,
+      purposes.receives_reports, purposes.receives_alerts,
+    );
+  })();
   const links = listLinks(conv.customer_phone);
   console.log(`${LOG_TAG} Group ${conv.customer_phone} linked to partner ${partnerId} by ${linkedBy || '?'} (${links.length} link(s))`);
   res.json({ ok: true, links, link: links[0] || null });

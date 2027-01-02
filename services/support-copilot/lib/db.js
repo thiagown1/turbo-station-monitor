@@ -288,6 +288,34 @@ try {
   console.warn(`${LOG_TAG} group link/participant migration:`, err.message);
 }
 
+// Purposes: which linked group gets a partner's reports and which gets its
+// alerts. Before them, the most recently saved link received everything, so the
+// backfill leaves both purposes on that link only and routing does not change.
+// One transaction: a failure leaves no half-migrated table behind.
+try {
+  const columns = db.prepare(`PRAGMA table_info('group_partner_links')`).all().map(c => c.name);
+  if (!columns.includes('receives_reports')) {
+    db.transaction(() => {
+      db.exec(`
+        ALTER TABLE group_partner_links ADD COLUMN receives_reports INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE group_partner_links ADD COLUMN receives_alerts INTEGER NOT NULL DEFAULT 0;
+        UPDATE group_partner_links SET receives_reports = 1, receives_alerts = 1
+        WHERE rowid IN (
+          SELECT rowid FROM (
+            SELECT rowid, ROW_NUMBER() OVER (
+              PARTITION BY partner_id, brand_id ORDER BY updated_at DESC
+            ) AS position
+            FROM group_partner_links
+          ) WHERE position = 1
+        );
+      `);
+    })();
+    console.log(`${LOG_TAG} Migration: added group_partner_links purposes`);
+  }
+} catch (err) {
+  console.warn(`${LOG_TAG} group link purpose migration:`, err.message);
+}
+
 // Copilot learned rules — extracted from operator edits to suggestions
 try {
   db.exec(`
