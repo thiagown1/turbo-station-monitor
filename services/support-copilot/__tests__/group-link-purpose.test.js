@@ -158,6 +158,15 @@ describe('linking and routing', () => {
     await api.delete('/conv_a/link?partnerId=p2').expect(200);
   });
 
+  test('moving a link to another brand does not carry its purposes over a holder', async () => {
+    await link('conv_a', { brandId: 'other_brand' });
+    await link('conv_b');
+    await link('conv_b', { brandId: 'other_brand' });
+    assert.deepEqual(await purposesOf('conv_b'), { reports: false, alerts: false });
+    const res = await api.get('/by-partner?partnerId=p1&brandId=other_brand&purpose=reports').expect(200);
+    assert.equal(res.body.conversationId, 'conv_a');
+  });
+
   test('rejects an unknown purpose and non-boolean flags', async () => {
     await api.get('/by-partner?partnerId=p1&purpose=finance').expect(400);
     await api.put('/conv_a/link').send({ partnerId: 'p1', receivesReports: 'no' }).expect(400);

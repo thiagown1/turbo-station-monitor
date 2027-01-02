@@ -250,12 +250,13 @@ router.get('/:convId/link', (req, res) => {
  * Decide what a saved link receives, and take each purpose it was explicitly
  * given away from the partner's other groups. An omitted purpose keeps what the
  * link already has. A link that receives nothing (a new one included) takes only
- * the purposes that no other group holds.
+ * the purposes that no other group holds. A link that changes brand counts as
+ * new there: its old purposes belonged to the other brand.
  */
 function assignPurposes({ groupJid, partnerId, brandId, requested }) {
   const current = db
-    .prepare('SELECT receives_reports, receives_alerts FROM group_partner_links WHERE group_jid = ? AND partner_id = ?')
-    .get(groupJid, partnerId);
+    .prepare('SELECT receives_reports, receives_alerts FROM group_partner_links WHERE group_jid = ? AND partner_id = ? AND brand_id = ?')
+    .get(groupJid, partnerId, brandId);
   const idle = !current || (!current.receives_reports && !current.receives_alerts);
   const otherGroups = 'partner_id = ? AND brand_id = ? AND group_jid != ?';
   const result = {};
