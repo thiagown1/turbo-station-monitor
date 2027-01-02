@@ -41,6 +41,29 @@ WhatsApp → whatsapp-gateway/Baileys (:3006) → webhook → support-copilot (:
 | POST | `/api/support/ingest/whatsapp` | Inbound WhatsApp message (generic) |
 | POST | `/api/support/ingest/evolution` | Inbound Evolution-compatible webhook from the local Baileys gateway |
 
+## Partner group links: reports and alerts
+
+`/api/support/groups` links WhatsApp groups to partners. A partner can have
+several linked groups. Each link says what the group receives:
+
+- `receivesReports`: closing reports, receipts, certificate and fiscal notices;
+- `receivesAlerts`: charger alerts.
+
+Rules:
+
+- For one partner and brand, at most one group holds each purpose.
+  `PUT /:convId/link` with `true` takes it from the other groups.
+- A save that omits a purpose keeps it. A group that receives nothing, a new one
+  included, takes only the purposes that no other group holds. So linking
+  another group moves nothing.
+- `DELETE` hands nothing over. A purpose without a group is not delivered:
+  there is no fallback to another group.
+- `GET /by-partner?partnerId=&brandId=&purpose=reports|alerts` answers the
+  holder, or 404. Without `purpose` it answers the reports group, so an older
+  caller never puts a report in an alerts group.
+
+`GET /receipts` still reads every linked group of the partner.
+
 ## WhatsApp / Baileys integration
 
 Inbound group replays can enrich a previously stored bare `[unknown]` or
